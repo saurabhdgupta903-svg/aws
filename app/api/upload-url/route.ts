@@ -2,54 +2,76 @@ import { NextRequest, NextResponse } from "next/server";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "crypto";
-
-const ALLOWED_TYPES: Record<string, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-};
-
-const MAX_FILE_BYTES = 4 * 1024 * 1024; // 4MB
+import {
+  ALLOWED_IMAGE_MIME_TO_EXT,
+  MAX_COMPRESSED_IMAGE_BYTES,
+  normalizeDeclaredMime,
+} from "@/lib/image-validation";
 
 export async function POST(req: NextRequest) {
+  let body: { contentType?: unknown; fileSize?: unknown };
   try {
-    const body = (await req.json()) as {
-      contentType?: string;
-      fileSize?: number;
+    body = (await req.json()) as {
+      contentType?: unknown;
+      fileSize?: unknown;
     };
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body." },
+      { status: 400 }
+    );
+  }
 
-    const contentType = body.contentType?.trim().toLowerCase() ?? "";
-    const ext = ALLOWED_TYPES[contentType];
-    if (!ext) {
-      return NextResponse.json(
-        {
-          error:
-            "Unsupported contentType. Allowed: image/jpeg, image/png, image/webp.",
-        },
-        { status: 400 }
-      );
-    }
+  if (typeof body.contentType !== "string" || !body.contentType.trim()) {
+    return NextResponse.json(
+      { error: "contentType is required." },
+      { status: 400 }
+    );
+  }
 
-    if (
-      typeof body.fileSize !== "number" ||
-      body.fileSize <= 0 ||
-      body.fileSize > MAX_FILE_BYTES
-    ) {
-      return NextResponse.json(
-        { error: "File size must be between 1 byte and 4MB." },
-        { status: 413 }
-      );
-    }
+  const contentType = normalizeDeclaredMime(body.contentType);
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[contentType];
+  if (!ext) {
+    const isHeic =
+      contentType === "image/heic" || contentType === "image/heif";
+    return NextResponse.json(
+      {
+        error: isHeic
+          ? "HEIC/HEIF images are not supported directly. Please convert to JPEG, PNG, or WebP."
+          : "Unsupported contentType. Allowed: image/jpeg, image/png, image/webp.",
+      },
+      { status: 415 }
+    );
+  }
 
-    const bucket = process.env.S3_BUCKET?.trim();
-    if (!bucket) {
-      return NextResponse.json({
-        uploadUrl: null,
-        photoKey: null,
-        mockUpload: true,
-      });
-    }
+  if (
+    typeof body.fileSize !== "number" ||
+    !Number.isFinite(body.fileSize) ||
+    body.fileSize <= 0
+  ) {
+    return NextResponse.json(
+      { error: "Invalid fileSize. Must be a positive number of bytes." },
+      { status: 400 }
+    );
+  }
 
+  if (body.fileSize > MAX_COMPRESSED_IMAGE_BYTES) {
+    return NextResponse.json(
+      { error: "Image exceeds 2 MB size limit." },
+      { status: 413 }
+    );
+  }
+
+  const bucket = process.env.S3_BUCKET?.trim();
+  if (!bucket) {
+    return NextResponse.json({
+      uploadUrl: null,
+      photoKey: null,
+      mockUpload: true,
+    });
+  }
+
+  try {
     const region = process.env.AWS_REGION?.trim() || "ap-south-1";
     const photoKey = `reports/${Date.now()}-${randomUUID()}.${ext}`;
 
@@ -58,6 +80,7 @@ export async function POST(req: NextRequest) {
       Bucket: bucket,
       Key: photoKey,
       ContentType: contentType,
+      ContentLength: body.fileSize,
     });
 
     const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 120 });
@@ -67,11 +90,14 @@ export async function POST(req: NextRequest) {
       photoKey,
       mockUpload: false,
     });
-  } catch {
-    return NextResponse.json({
-      uploadUrl: null,
-      photoKey: null,
-      mockUpload: true,
-    });
+  } catch (err) {
+    console.error(
+      "[POST /api/upload-url] S3 presign error:",
+      err instanceof Error ? err.message : "unknown"
+    );
+    return NextResponse.json(
+      { error: "Failed to prepare photo upload URL." },
+      { status: 500 }
+    );
   }
 }

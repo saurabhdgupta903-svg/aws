@@ -8,6 +8,10 @@ import {
   DetectLabelsCommand,
   type Label,
 } from "@aws-sdk/client-rekognition";
+import {
+  MAX_COMPRESSED_IMAGE_BYTES,
+  validateImageBuffer,
+} from "@/lib/image-validation";
 
 type Severity = "low" | "medium" | "high" | "severe";
 type AnalyzeProvider = "bedrock" | "rekognition" | "mock";
@@ -21,7 +25,7 @@ interface AnalyzeResponse {
 }
 
 const VALID_SEVERITIES: Severity[] = ["low", "medium", "high", "severe"];
-const MAX_FILE_BYTES = 4 * 1024 * 1024; // 4MB
+const MAX_FILE_BYTES = MAX_COMPRESSED_IMAGE_BYTES; // 2MB
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_MAX = 10;
 
@@ -251,7 +255,15 @@ export async function POST(req: NextRequest) {
 
     const contentType = req.headers.get("content-type") || "";
     if (contentType.includes("multipart/form-data")) {
-      const formData = await req.formData();
+      let formData: FormData;
+      try {
+        formData = await req.formData();
+      } catch {
+        return NextResponse.json(
+          { error: "Invalid multipart form data." },
+          { status: 400 }
+        );
+      }
       const file = formData.get("image");
       if (!file || !(file instanceof File)) {
         return NextResponse.json(
@@ -259,48 +271,54 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (!file.type || !file.type.startsWith("image/")) {
-        return NextResponse.json(
-          { error: "Invalid file type. Only image/* files are accepted." },
-          { status: 400 }
-        );
-      }
       if (file.size > MAX_FILE_BYTES) {
         return NextResponse.json(
-          { error: "Image exceeds 4MB size limit." },
+          { error: "Image exceeds 2 MB size limit." },
           { status: 413 }
         );
       }
-      bytes = new Uint8Array(await file.arrayBuffer());
-      mimeType = file.type;
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      const validation = validateImageBuffer(rawBytes, file.type, MAX_FILE_BYTES);
+      if (!validation.ok) {
+        return NextResponse.json(
+          { error: validation.error },
+          { status: validation.status }
+        );
+      }
+      bytes = rawBytes;
+      mimeType = validation.mimeType;
       seed = `${file.name}-${file.size}-${Date.now() % 4}`;
     } else {
-      const body = (await req.json()) as {
-        imageBase64?: string;
-        mimeType?: string;
-      };
-      if (!body.imageBase64) {
+      let body: { imageBase64?: string; mimeType?: string };
+      try {
+        body = (await req.json()) as {
+          imageBase64?: string;
+          mimeType?: string;
+        };
+      } catch {
+        return NextResponse.json(
+          { error: "Invalid JSON payload." },
+          { status: 400 }
+        );
+      }
+      if (!body.imageBase64 || typeof body.imageBase64 !== "string") {
         return NextResponse.json(
           { error: "Missing imageBase64 payload." },
           { status: 400 }
         );
       }
-      mimeType = body.mimeType || "image/jpeg";
-      if (!mimeType.startsWith("image/")) {
-        return NextResponse.json(
-          { error: "Invalid mimeType. Only image/* is accepted." },
-          { status: 400 }
-        );
-      }
       const b64 = body.imageBase64.replace(/^data:[^;]+;base64,/, "");
       const buf = Buffer.from(b64, "base64");
-      if (buf.byteLength > MAX_FILE_BYTES) {
+      const rawBytes = new Uint8Array(buf);
+      const validation = validateImageBuffer(rawBytes, body.mimeType, MAX_FILE_BYTES);
+      if (!validation.ok) {
         return NextResponse.json(
-          { error: "Image exceeds 4MB size limit." },
-          { status: 413 }
+          { error: validation.error },
+          { status: validation.status }
         );
       }
-      bytes = new Uint8Array(buf);
+      bytes = rawBytes;
+      mimeType = validation.mimeType;
       seed = `${buf.byteLength}-${Date.now() % 4}`;
     }
 

@@ -4,8 +4,11 @@ frontend:
     preBuild:
       commands:
         - npm ci
+        - npx prisma generate
+        - npx prisma migrate deploy
     build:
       commands:
+        - env | grep -e '^DATABASE_URL=' -e '^DIRECT_URL=' >> .env.production
         - npm run build
   artifacts:
     baseDirectory: .next

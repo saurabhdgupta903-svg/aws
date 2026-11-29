@@ -1,0 +1,44 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Report {
+  id           String   @id @default(cuid())
+  type         String   @default("waterlogging")
+  description  String
+  latitude     Float
+  longitude    Float
+  severity     String   @default("medium")
+  imageUrl     String?
+  status       String   @default("active")
+  waterPresent Boolean  @default(true)
+  verified     Boolean  @default(false)
+  demoMode     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([latitude, longitude])
+  @@index([status, createdAt])
+}
+
+model Subscription {
+  id               String   @id @default(cuid())
+  email            String   @unique
+  district         String?
+  latitude         Float?
+  longitude        Float?
+  radiusKm         Float    @default(15)
+  verified         Boolean  @default(false)
+  confirmToken     String   @unique
+  unsubscribeToken String   @unique
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([verified])
+}
